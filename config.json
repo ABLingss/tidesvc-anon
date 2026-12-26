@@ -1,0 +1,36 @@
+{
+  "model": {
+    "modes": ["film_mlp", "infonce", "pred_f0"],
+    "guidance_scale": -1.0,
+    "drop_rate": 0.1,
+    "use_tfm": true,
+    "use_mi_loss": false,
+    "use_style_loss": false
+  },
+  "preprocessing": {
+    "waveform_sample_rate": 44100,
+    "encoder_sample_rate": 16000,
+    "hop_size": 512,
+    "facodec_encoder_checkpoint": "ns3_facodec_encoder_v2.bin",
+    "facodec_decoder_checkpoint": "ns3_facodec_decoder_v2.bin",
+    "rmvpe_checkpoint": "rmvpe/model.pt",
+    "vocoder_checkpoint": "nsf_hifigan/model"
+  },
+  "target_identity": {
+    "content_pitch": {
+      "layers": [16, 20],
+      "neighbors": 8,
+      "radius": 64,
+      "temperature": 0.1,
+      "width": 64
+    },
+    "router": {
+      "bound": 0.5,
+      "width": 256
+    }
+  },
+  "streaming": {
+    "history_source": "coarse",
+    "diffusion_k_step": 100
+  }
+}

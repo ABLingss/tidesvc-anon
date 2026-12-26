@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.so
+.DS_Store
+.venv/
+venv/
+outputs/
+checkpoint/
+assets/
+*.wav
+*.mp3
+*.flac
+!examples/**/*.wav
+!examples/**/*.mp3
+!examples/**/*.flac
