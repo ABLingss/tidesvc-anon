@@ -17,7 +17,7 @@ import soundfile as sf
 
 from tidesvc.engine.accel import AccelPCMStreamingEngineV2
 from tidesvc.engine.stream_engine import FastPCMStreamingEngineV2
-from tidesvc.engine.xvc_stream_engine import XVCStreamingEngine
+from tidesvc.engine.overlap_stream_engine import OverlapStreamingEngine
 
 
 SAMPLE_RATE = 44100
@@ -95,7 +95,7 @@ def main() -> int:
             accel=True,
             low_latency=True,
         )
-        engine = XVCStreamingEngine(**{**common, **low_lat})
+        engine = OverlapStreamingEngine(**{**common, **low_lat})
 
     try:
         audio, sample_rate = sf.read(str(args.source), dtype="float32", always_2d=True)

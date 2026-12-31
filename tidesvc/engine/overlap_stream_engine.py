@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""X-VC-style short-overlap streaming engine for TideSVC.
+"""Overlap-smoothed short-chunk streaming engine for TideSVC.
 
 Drop-in subclass of :class:`tidesvc.engine.accel.AccelPCMStreamingEngineV2`
 that implements constant-window short-chunk streaming with right-context
 re-rendering and overlap-smoothed seams:
 
 * constant total window (default 176 frames): ``history = window - emit``,
-  ``emit = E`` (e.g. 12 frames for the low-latency X2I configuration);
+  ``emit = E`` (e.g. 12 frames for the 12-frame low-latency configuration);
 * each step diffuses the last E frames and renders the vocoder on the last
   ``voc_left + E`` mel frames (``voc_left`` default 32 frames of left context);
 * only the trailing ``O`` frames of each rendered block are withheld as
@@ -27,7 +27,7 @@ loaded ``tidesvc.engine.stream_engine`` module for the duration of
 ``super().__init__`` and restores it immediately; no file on disk is modified.
 
 Per-seam coherence diagnostics (``corr`` and ``rms_ratio`` between
-``pending_tail`` and ``regen_tail``) are kept in ``stream.xvc_seam_stats``.
+``pending_tail`` and ``regen_tail``) are kept in ``stream.ov_seam_stats``.
 """
 from __future__ import annotations
 
@@ -81,12 +81,12 @@ def _install_optimistic_gate() -> None:
 
     The frontend returns ``extrap_ready=0`` on silence/transient first blocks and
     then waits for the full look-ahead, which inflates the median first-block latency on
-    clips with leading silence.  When enabled on an XVC engine session (opt-in flag on the
+    clips with leading silence.  When enabled on an overlap streaming engine session (opt-in flag on the
     frontend instance), fill the missing look-ahead with reflect padding and mark ready.
     This only changes the *first* model block; steady-state extraction is untouched.
     """
     cls = getattr(SE, "FastPCMFrontendV2", None)
-    if cls is None or getattr(cls, "_xvc_optimistic_patched", False):
+    if cls is None or getattr(cls, "_ov_optimistic_patched", False):
         return
     orig = getattr(cls, "_synthesize_future_to", None)
     if orig is None:
@@ -94,7 +94,7 @@ def _install_optimistic_gate() -> None:
 
     def _patched(self, target_total: int):
         stats = orig(self, target_total)
-        if stats.get("extrap_ready") or not getattr(self, "xvc_optimistic_gate", False):
+        if stats.get("extrap_ready") or not getattr(self, "ov_optimistic_gate", False):
             return stats
         real_total = int(self._total_in)
         need = int(target_total) - real_total
@@ -120,40 +120,40 @@ def _install_optimistic_gate() -> None:
         return stats
 
     cls._synthesize_future_to = _patched
-    cls._xvc_optimistic_patched = True
+    cls._ov_optimistic_patched = True
 
 
-def _make_xvc_stream_class(cfg: dict[str, Any]):
+def _make_overlap_stream_class(cfg: dict[str, Any]):
     """Build a FastGraphBlockMelStreamV2 subclass bound to ``cfg``."""
 
     Base = SE.FastGraphBlockMelStreamV2
 
-    class XVCGraphStream(Base):
-        _XVC_CFG = dict(cfg)
+    class OverlapGraphStream(Base):
+        _OV_CFG = dict(cfg)
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             # Attributes needed by the overridden _run_push_body must exist
             # before super().__init__ captures its CUDA graphs.
-            self.xvc_overlap = int(self._XVC_CFG.get("overlap_frames", 4))
-            self.xvc_fade = str(self._XVC_CFG.get("fade", "hann"))
-            self.xvc_seam_mode = str(self._XVC_CFG.get("seam_mode", "blend"))
-            self.xvc_rms_match = bool(self._XVC_CFG.get("rms_match", False))
-            self.voc_left = int(self._XVC_CFG.get("voc_left", 32))
-            self.xvc_collect_stats = bool(self._XVC_CFG.get("seam_stats", True))
-            self._xvc_bufs_ready = False
-            self._xvc_first_push = True
-            self._xvc_pending = None
-            self.xvc_seam_stats: list[dict[str, float]] = []
-            self.xvc_last_stats: dict[str, float] = {}
+            self.ov_overlap = int(self._OV_CFG.get("overlap_frames", 4))
+            self.ov_fade = str(self._OV_CFG.get("fade", "hann"))
+            self.ov_seam_mode = str(self._OV_CFG.get("seam_mode", "blend"))
+            self.ov_rms_match = bool(self._OV_CFG.get("rms_match", False))
+            self.voc_left = int(self._OV_CFG.get("voc_left", 32))
+            self.ov_collect_stats = bool(self._OV_CFG.get("seam_stats", True))
+            self._ov_bufs_ready = False
+            self._ov_first_push = True
+            self._ov_pending = None
+            self.ov_seam_stats: list[dict[str, float]] = []
+            self.ov_last_stats: dict[str, float] = {}
             super().__init__(*args, **kwargs)
-            if not (0 <= self.xvc_overlap < self.emit):
+            if not (0 <= self.ov_overlap < self.emit):
                 raise ValueError(
-                    f"overlap_frames={self.xvc_overlap} must satisfy 0 <= O < emit "
+                    f"overlap_frames={self.ov_overlap} must satisfy 0 <= O < emit "
                     f"(emit={self.emit})"
                 )
-            if self.voc_left < max(1, self.xvc_overlap):
+            if self.voc_left < max(1, self.ov_overlap):
                 raise ValueError(
-                    f"voc_left={self.voc_left} must be >= overlap_frames={self.xvc_overlap}"
+                    f"voc_left={self.voc_left} must be >= overlap_frames={self.ov_overlap}"
                 )
             if self.voc_left + self.emit > self.window:
                 raise ValueError(
@@ -161,42 +161,42 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
                 )
 
         # ------------------------------------------------------------ buffers
-        def _xvc_ensure_bufs(self) -> None:
-            if self._xvc_bufs_ready:
+        def _ov_ensure_bufs(self) -> None:
+            if self._ov_bufs_ready:
                 return
             torch = self.torch
             dev = self.device
-            o = int(self.xvc_overlap)
+            o = int(self.ov_overlap)
             n = max(1, o) * 512
-            self.xvc_regen_tail_buf = torch.zeros((1, n), device=dev, dtype=torch.float32)
+            self.ov_regen_tail_buf = torch.zeros((1, n), device=dev, dtype=torch.float32)
             if o > 0:
-                self.xvc_rise, self.xvc_fall, _, _ = _make_fade_windows(
-                    o * 512, self.xvc_fade, dev, torch
+                self.ov_rise, self.ov_fall, _, _ = _make_fade_windows(
+                    o * 512, self.ov_fade, dev, torch
                 )
             else:
-                self.xvc_rise = None
-                self.xvc_fall = None
-            self._xvc_bufs_ready = True
+                self.ov_rise = None
+                self.ov_fall = None
+            self._ov_bufs_ready = True
 
         def _reset_state(self) -> None:
             super()._reset_state()
-            if getattr(self, "_xvc_bufs_ready", False):
-                self.xvc_regen_tail_buf.zero_()
-            self._xvc_first_push = True
-            self._xvc_pending = None
+            if getattr(self, "_ov_bufs_ready", False):
+                self.ov_regen_tail_buf.zero_()
+            self._ov_first_push = True
+            self._ov_pending = None
 
         def start_session(self, speaker: np.ndarray, seed: int) -> None:
             super().start_session(speaker, seed)
-            self._xvc_first_push = True
-            self._xvc_pending = None
-            self.xvc_seam_stats = []
-            self.xvc_last_stats = {}
+            self._ov_first_push = True
+            self._ov_pending = None
+            self.ov_seam_stats = []
+            self.ov_last_stats = {}
 
         # ------------------------------------------------------ graph body
         def _run_push_body(self) -> None:
             torch = self.torch
             render_ddsp = _render_ddsp_fn()
-            self._xvc_ensure_bufs()
+            self._ov_ensure_bufs()
 
             window_source = torch.cat((self.source_state, self.source_in_buf), dim=1)
             window_f0 = torch.cat((self.f0_state, self.f0_in_buf), dim=1)
@@ -290,9 +290,9 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
             self.audio_out_buf.copy_(flat[:, -self.emit * 512 :])
             # Previous block's last O frames re-rendered with new right context
             # sit immediately before the current block inside this vocoder call.
-            if self.xvc_overlap > 0:
-                self.xvc_regen_tail_buf.copy_(
-                    flat[:, -(self.emit + self.xvc_overlap) * 512 : -self.emit * 512]
+            if self.ov_overlap > 0:
+                self.ov_regen_tail_buf.copy_(
+                    flat[:, -(self.emit + self.ov_overlap) * 512 : -self.emit * 512]
                 )
 
             self.source_state.copy_(window_source[:, -self.history :])
@@ -311,9 +311,9 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
             self.phase_buf.copy_(phase_next)
 
         # ------------------------------------------------------------ stitch
-        def _xvc_stitch(self, cur: np.ndarray, regen: np.ndarray):
+        def _ov_stitch(self, cur: np.ndarray, regen: np.ndarray):
             e = int(self.emit)
-            o = int(self.xvc_overlap)
+            o = int(self.ov_overlap)
             if o <= 0:
                 return [cur.copy()], {}
             n_fresh = (e - o) * 512
@@ -321,15 +321,15 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
             fresh = cur[:n_fresh].astype(np.float32, copy=True)
             new_pending = cur[n_fresh : e * 512].astype(np.float32, copy=True)
             stats: dict[str, float] = {}
-            if self._xvc_first_push or self._xvc_pending is None:
-                self._xvc_first_push = False
-                self._xvc_pending = new_pending
+            if self._ov_first_push or self._ov_pending is None:
+                self._ov_first_push = False
+                self._ov_pending = new_pending
                 return [fresh], stats
-            old = self._xvc_pending
+            old = self._ov_pending
             reg = regen[-n_pend:].astype(np.float32, copy=False)
             if reg.size != n_pend:
                 reg = np.zeros(n_pend, dtype=np.float32)
-            if self.xvc_collect_stats:
+            if self.ov_collect_stats:
                 a = old.astype(np.float64)
                 b = reg.astype(np.float64)
                 na = float(np.sqrt(np.dot(a, a)))
@@ -337,13 +337,13 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
                 corr = float(np.dot(a, b) / max(na * nb, 1e-12))
                 rms_ratio = float((nb / math.sqrt(a.size)) / max(na / math.sqrt(a.size), 1e-8))
                 stats = {"corr": corr, "rms_ratio": rms_ratio}
-                self.xvc_last_stats = stats
-                if len(self.xvc_seam_stats) < 256:
-                    self.xvc_seam_stats.append(stats)
-            rise = self.xvc_rise.reshape(-1).detach().cpu().numpy()
-            fall = self.xvc_fall.reshape(-1).detach().cpu().numpy()
-            mode = self.xvc_seam_mode
-            if self.xvc_rms_match:
+                self.ov_last_stats = stats
+                if len(self.ov_seam_stats) < 256:
+                    self.ov_seam_stats.append(stats)
+            rise = self.ov_rise.reshape(-1).detach().cpu().numpy()
+            fall = self.ov_fall.reshape(-1).detach().cpu().numpy()
+            mode = self.ov_seam_mode
+            if self.ov_rms_match:
                 na = float(np.sqrt(np.mean(old.astype(np.float64) ** 2)))
                 nb = float(np.sqrt(np.mean(reg.astype(np.float64) ** 2)))
                 if na > 1e-8 and nb > 1e-8:
@@ -356,7 +356,7 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
             elif mode == "old":
                 seam = old.astype(np.float32, copy=True)
             elif mode in ("blend_short", "blend_tail"):
-                o = int(self.xvc_overlap)
+                o = int(self.ov_overlap)
                 k = max(1, o // 2) * 512  # crossfade over half of seam (in samples)
                 seam = reg.astype(np.float32, copy=True)
                 if mode == "blend_short":
@@ -369,7 +369,7 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
                     seam[k0 : o * 512] = x
             else:
                 raise ValueError(f"unknown seam_mode {mode!r}")
-            self._xvc_pending = new_pending
+            self._ov_pending = new_pending
             return [seam, fresh], stats
 
         def push(self, source: np.ndarray, f0: np.ndarray, volume: np.ndarray) -> dict[str, Any]:
@@ -402,8 +402,8 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
                 self._push_graph.replay()
                 cur = self.audio_out_buf.detach().cpu().numpy().reshape(-1).copy()
                 regen = (
-                    self.xvc_regen_tail_buf.detach().cpu().numpy().reshape(-1).copy()
-                    if self.xvc_overlap > 0
+                    self.ov_regen_tail_buf.detach().cpu().numpy().reshape(-1).copy()
+                    if self.ov_overlap > 0
                     else np.zeros(0, dtype=np.float32)
                 )
                 t_end = time.perf_counter()
@@ -412,7 +412,7 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
                 "graph_plus_copy_ms": (t_end - t_prep) * 1000.0,
                 "total_ms": (t_end - t0) * 1000.0,
             }
-            blocks, stats = self._xvc_stitch(cur, regen)
+            blocks, stats = self._ov_stitch(cur, regen)
             # Emit one contiguous output block per push (first push is E-O frames,
             # steady pushes are O seam + E-O fresh = E frames).  This keeps the
             # formal harness block accounting/steady timing one-to-one with pushes.
@@ -421,31 +421,31 @@ def _make_xvc_stream_class(cfg: dict[str, Any]):
                 "audio": out,
                 "audio_blocks": [out],
                 "nfe": int(self.steps),
-                "xvc_stats": stats,
+                "ov_stats": stats,
             }
 
         def flush(self) -> Any:
-            if self.xvc_overlap <= 0:
+            if self.ov_overlap <= 0:
                 return None
-            if self._xvc_first_push or self._xvc_pending is None:
+            if self._ov_first_push or self._ov_pending is None:
                 return None
-            out = np.asarray(self._xvc_pending, dtype=np.float32).reshape(1, -1).copy()
-            self._xvc_pending = None
+            out = np.asarray(self._ov_pending, dtype=np.float32).reshape(1, -1).copy()
+            self._ov_pending = None
             return out
 
         def push_async(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
             raise RuntimeError(
-                "XVCGraphStream does not implement the async pipeline; run the synchronous worker"
+                "OverlapGraphStream does not implement the async pipeline; run the synchronous worker"
             )
 
         def close(self) -> None:
             super().close()
 
-    return XVCGraphStream
+    return OverlapGraphStream
 
 
-class XVCStreamingEngine(AccelPCMStreamingEngineV2):
-    """AccelPCMStreamingEngineV2 with the unit-sum short-overlap XVC output path."""
+class OverlapStreamingEngine(AccelPCMStreamingEngineV2):
+    """AccelPCMStreamingEngineV2 with the unit-sum unit-sum overlap-smoothed output path."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         overlap_frames = int(kwargs.pop("overlap_frames", 4))
@@ -455,7 +455,7 @@ class XVCStreamingEngine(AccelPCMStreamingEngineV2):
         optimistic_gate = bool(kwargs.pop("optimistic_gate", False))
         voc_left = int(kwargs.pop("voc_left", 32))
         seam_stats = bool(kwargs.pop("seam_stats", True))
-        # XVC is incompatible with pair-emit / legacy ola.
+        # Overlap-smoothed streaming is incompatible with pair-emit / legacy ola.
         kwargs["pair_emit"] = False
         kwargs["ola_frames"] = 0
         kwargs.setdefault("accel", True)
@@ -476,8 +476,8 @@ class XVCStreamingEngine(AccelPCMStreamingEngineV2):
         }
         if optimistic_gate:
             _install_optimistic_gate()
-        self.xvc_cfg = dict(cfg)
-        stream_cls = _make_xvc_stream_class(cfg)
+        self.ov_cfg = dict(cfg)
+        stream_cls = _make_overlap_stream_class(cfg)
         orig_cls = SE.FastGraphBlockMelStreamV2
         SE.FastGraphBlockMelStreamV2 = stream_cls
         try:
@@ -488,23 +488,23 @@ class XVCStreamingEngine(AccelPCMStreamingEngineV2):
     def new_frontend(self):
         fe = super().new_frontend()
         inner = getattr(fe, "inner", fe)
-        opt = bool(self.xvc_cfg.get("optimistic_gate", False))
+        opt = bool(self.ov_cfg.get("optimistic_gate", False))
         for obj in (fe, inner):
             try:
-                setattr(obj, "xvc_optimistic_gate", opt)
+                setattr(obj, "ov_optimistic_gate", opt)
             except Exception:
                 pass
         return fe
 
     def validate_async_compatibility(self, use_async: bool = True) -> bool:
         if use_async:
-            raise RuntimeError("XVCStreamingEngine supports the synchronous worker only")
+            raise RuntimeError("OverlapStreamingEngine supports the synchronous worker only")
         return True
 
     def runtime_info(self) -> dict[str, Any]:
         info = super().runtime_info()
-        info["xvc"] = dict(self.xvc_cfg)
+        info["overlap_stream"] = dict(self.ov_cfg)
         return info
 
 
-__all__ = ["XVCStreamingEngine"]
+__all__ = ["OverlapStreamingEngine"]

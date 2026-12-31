@@ -16,7 +16,7 @@ python -m pip install --extra-index-url https://download.pytorch.org/whl/cu128 -
 | :--- | :--- | :--- | :--- |
 | `--preset quality` *(default)* | `FastPCMStreamingEngineV2` | Offline file conversion & highest-fidelity reference | 44.1 kHz, 176-frame window (`144` history + `32` paired emit, `8` lookahead) |
 | `--preset speed` | `AccelPCMStreamingEngineV2` | Highest-throughput real-time streaming (32f default) | **0.035 RTF**, **371.5 ms** $T_{\mathrm{model}}$, **10.1 ms** $T_{\mathrm{compute}}$, **0.68 GiB VRAM** |
-| `--preset low-latency` | `XVCStreamingEngine` | Lowest-latency interactive streaming (12f overlap-smoothed) | **0.070 RTF**, **185.8 ms** $T_{\mathrm{model}}$, **8.5 ms** $T_{\mathrm{compute}}$ (**194.3 ms** warm), **0.66 GiB VRAM** |
+| `--preset low-latency` | `OverlapStreamingEngine` | Lowest-latency interactive streaming (12f overlap-smoothed) | **0.070 RTF**, **185.8 ms** $T_{\mathrm{model}}$, **8.5 ms** $T_{\mathrm{compute}}$ (**194.3 ms** warm), **0.66 GiB VRAM** |
 
 ```bash
 python infer.py \
@@ -38,10 +38,10 @@ python infer.py \
 ```python
 from pathlib import Path
 from tidesvc.engine.accel import AccelPCMStreamingEngineV2
-from tidesvc.engine.xvc_stream_engine import XVCStreamingEngine
+from tidesvc.engine.overlap_stream_engine import OverlapStreamingEngine
 
 # Option A: Low-latency 12-frame overlap-smoothed streaming (185.8 ms T_model, 194.3 ms warm, 0.66 GiB VRAM)
-engine = XVCStreamingEngine(
+engine = OverlapStreamingEngine(
     root=Path("assets/hqsvc"),
     recipe_path=Path("config.json"),
     checkpoint=Path("checkpoint/TideSVC-1226.pth"),
