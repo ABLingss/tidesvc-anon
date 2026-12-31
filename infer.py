@@ -17,6 +17,7 @@ import soundfile as sf
 
 from tidesvc.engine.accel import AccelPCMStreamingEngineV2
 from tidesvc.engine.stream_engine import FastPCMStreamingEngineV2
+from tidesvc.engine.xvc_stream_engine import XVCStreamingEngine
 
 
 SAMPLE_RATE = 44100
@@ -29,7 +30,12 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--assets-dir", type=Path, required=True)
-    parser.add_argument("--preset", choices=("quality", "speed"), default="quality")
+    parser.add_argument(
+        "--preset",
+        choices=("quality", "speed", "low-latency"),
+        default="quality",
+        help="quality (32f PyTorch), speed (32f accelerated, 0.035 RTF), or low-latency (12f overlap-smoothed, 185.8 ms buffering)",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--f0-shift-semitones", type=float, default=0.0)
     parser.add_argument("--chunk-samples", type=int, default=4096)
@@ -65,10 +71,31 @@ def main() -> int:
     )
     if args.preset == "quality":
         engine = FastPCMStreamingEngineV2(**common)
-    else:
+    elif args.preset == "speed":
         engine = AccelPCMStreamingEngineV2(
             **common, accel=True, low_latency=True
         )
+    else:
+        # 12-frame overlap-smoothed low-latency streaming (185.8 ms T_model, 0.66 GiB VRAM).
+        low_lat = dict(
+            emit_frames=12,
+            history_frames=164,
+            window_frames=176,
+            lookahead_frames=4,
+            pair_emit=False,
+            ola_frames=0,
+            overlap_frames=8,
+            fade="linear",
+            seam_mode="blend",
+            rms_match=False,
+            optimistic_gate=False,
+            voc_left=32,
+            denoise_dtype="fp16",
+            steps=10,
+            accel=True,
+            low_latency=True,
+        )
+        engine = XVCStreamingEngine(**{**common, **low_lat})
 
     try:
         audio, sample_rate = sf.read(str(args.source), dtype="float32", always_2d=True)

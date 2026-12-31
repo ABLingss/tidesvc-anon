@@ -1,0 +1,3 @@
+task_id,lang,source_audio,prompt_audio,f0_shift_semitones,lyrics
+demo-zh-01,zh,examples/zh/source.wav,examples/zh/prompt.wav,0,
+demo-en-01,en,examples/en/source.wav,examples/en/prompt.wav,0,
